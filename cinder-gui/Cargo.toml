@@ -1,6 +1,6 @@
 [package]
 name = "cinder-gui"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2021"
 description = "Cinder graphical archiver"
 license = "MIT"
@@ -9,8 +9,8 @@ readme = "../README.md"
 
 [dependencies]
 anyhow = "1.0.104"
-cinder-core = { version = "1.0.0", path = "../cinder-core" }
-cinder-formats = { version = "1.0.0", path = "../cinder-formats" }
+cinder-core = { version = "2.0.0", path = "../cinder-core" }
+cinder-formats = { version = "2.0.0", path = "../cinder-formats" }
 crossbeam-channel = "0.5.16"
 eframe = { version = "0.35.0", features = ["android-game-activity"] }
 egui_extras = "0.35.0"

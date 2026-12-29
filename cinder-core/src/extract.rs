@@ -46,6 +46,9 @@ pub struct ExtractOptions {
     pub overwrite: bool,
     /// Passphrase for encrypted archives.
     pub passphrase: Option<String>,
+    /// Optional external malware scanner command. Extracted files are staged
+    /// and scanned before they are moved to their final destination.
+    pub scan_command: Option<Vec<String>>,
 }
 
 /// Measured outcome of an extraction.
@@ -421,9 +424,7 @@ pub fn extract_archive(
         }
         let data = reader.read_stream_range(f.stream_id, f.offset, f.length)?;
         budget.charge(data.len() as u64)?;
-        let mut out = create_destination(&dest, opts.overwrite)?;
-        out.write_all(&data)?;
-        drop(out);
+        crate::scan::write_checked(&dest, &data, opts.overwrite, opts.scan_command.as_deref())?;
         apply_mode(&dest, f.mode)?;
         stats.files_written += 1;
         stats.bytes_written += data.len() as u64;
@@ -508,9 +509,7 @@ pub fn extract_file(
     }
     let data = reader.read_stream_range(entry.stream_id, entry.offset, entry.length)?;
     budget.charge(data.len() as u64)?;
-    let mut out = create_destination(dest, opts.overwrite)?;
-    out.write_all(&data)?;
-    drop(out);
+    crate::scan::write_checked(dest, &data, opts.overwrite, opts.scan_command.as_deref())?;
     apply_mode(dest, entry.mode)?;
     stats.files_written = 1;
     stats.bytes_written = data.len() as u64;

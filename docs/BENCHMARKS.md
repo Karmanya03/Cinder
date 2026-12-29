@@ -96,11 +96,29 @@ cinder bench ./corpus --output corpus-report.json --sample-bytes 8388608
 The recommendation is corpus-specific and must not be presented as a universal
 claim about WinRAR or 7-Zip.
 
+## Reproducible comparison suite (added in 2.0.0)
+
+The `benchmarks/` directory contains scripts that compare Cinder, 7-Zip, and
+WinRAR/RAR on public corpora on the same machine:
+
+```bash
+./benchmarks/fetch-corpora.sh ./corpora
+./benchmarks/compare.sh ./corpora/silesia ./benchmark-results
+```
+
+On Windows use `benchmarks\compare.ps1 -Corpus .\corpora\silesia`.
+Each run records tool settings, archive bytes, compression and extraction
+time, and a byte-for-byte tree verification flag in `report.md` and
+`report.json`. Only tools installed on the machine are measured. The suite
+was added in 2.0.0; its first recorded results against WinRAR and 7-Zip still
+need to be captured on a machine where those binaries are installed.
+
 ## Pending runs (explicitly not measured yet)
 
-- [ ] All three profiles vs 7-Zip and borgbackup binaries (not installed on
-      the recording machine; the zstd-15 reference in Run 2-A covers the
-      entropy-coder parity intent)
+- [ ] All three profiles vs 7-Zip and borgbackup binaries — run the new
+      `benchmarks/compare.sh` suite on a machine with 7-Zip and WinRAR/RAR
+      installed (the zstd-15 reference in Run 2-A covers the entropy-coder
+      parity intent)
 - [ ] Multi-hundred-GiB executions of Runs 1–2 shapes (harness scales via
       the `unit` constant)
 - [ ] `cargo fuzz run archive_parser` full CPU-hour budget on an ASan host

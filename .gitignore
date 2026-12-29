@@ -23,3 +23,17 @@ cleanup-roadmap-temp.ps1
 *.pfx
 *.mobileprovision
 *.provisionprofile
+
+# Local agent/developer scratch files that must never be committed
+.freebuff/
+.claude/
+.cursor/
+.codex/
+AGENTS.md
+CLAUDE.md
+.agent/
+Thumbs.db
+*.tmp
+*.swp
+benchmark-results*/
+corpora/

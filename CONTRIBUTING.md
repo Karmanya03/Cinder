@@ -1,5 +1,19 @@
 # Contributing to Cinder
 
+## Translations
+
+UI strings are gettext `.po` files in `locales/`. To add a language, copy
+`locales/en.po` to `locales/<lang>.po`, translate each `msgstr`, and test with
+`CINDER_LOCALE=<lang>` plus `CINDER_LOCALES_DIR=./locales`. Missing entries
+fall back to English, so partial translations are welcome. Keep existing
+enumeration and spacing unless the target language needs different word order.
+
+## Benchmarks
+
+Run `./benchmarks/compare.sh <corpus> <output-dir>` against your own machine
+and include the raw `report.json`, tool versions, and hardware details with
+any published numbers. Do not claim a universal winner from one corpus.
+
 ## Before opening a change
 
 ```bash

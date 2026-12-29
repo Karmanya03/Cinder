@@ -34,6 +34,8 @@ use cinder_core::{
     ExtractOptions, Limits, ProgressEvent, SymlinkPolicy,
 };
 
+mod passwords;
+
 const BANNER: &str = r#"
    ____ _           _
   / ___(_)_ __   __| | ___ _ __
@@ -145,6 +147,9 @@ enum Command {
         /// Split RAR 5/7 output into volumes (e.g. 100MB, 650MiB).
         #[arg(long, value_parser = parse_volume_size, value_name = "SIZE")]
         volume_size: Option<u64>,
+        /// Write a Reed-Solomon recovery sidecar (<archive>.crec) for native archives.
+        #[arg(long)]
+        recovery_record: bool,
     },
     /// Extract an archive into a directory.
     Extract {
@@ -157,9 +162,14 @@ enum Command {
         /// Never recreate symlinks (write placeholders instead).
         #[arg(long)]
         no_symlinks: bool,
-        /// Passphrase override; falls back to `CINDER_PASSPHRASE`.
+        /// Passphrase override; falls back to `CINDER_PASSPHRASE`, the OS
+        /// keychain (`CINDER_KEYCHAIN_ENTRY`), or an interactive prompt.
         #[arg(long)]
         passphrase: Option<String>,
+        /// External malware scanner command run before files are finalized
+        /// (overrides `CINDER_SCANNER`; `{path}` is replaced by the file path).
+        #[arg(long)]
+        scanner: Option<String>,
     },
     /// Pull a single member out of an archive without touching the rest.
     Get {
@@ -183,6 +193,9 @@ enum Command {
         /// Passphrase override; falls back to `CINDER_PASSPHRASE`.
         #[arg(long)]
         passphrase: Option<String>,
+        /// External malware scanner command run before files are finalized.
+        #[arg(long)]
+        scanner: Option<String>,
     },
     /// List archive contents.
     List {
@@ -242,6 +255,66 @@ enum Command {
         #[arg(long)]
         passphrase: Option<String>,
     },
+    /// Repair a damaged native archive using its recovery record.
+    Repair {
+        archive: PathBuf,
+        /// Explicit recovery sidecar path; defaults to <archive>.crec.
+        #[arg(long)]
+        recovery: Option<PathBuf>,
+    },
+    /// Build a self-extracting executable from a native archive.
+    Sfx {
+        archive: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
+    /// Manage OS-keychain-backed archive passphrases.
+    Passwd {
+        #[command(subcommand)]
+        command: PasswdCommand,
+    },
+    /// Run periodic backup snapshots with delta support and retention pruning.
+    BackupSchedule {
+        /// Path to a backup job JSON file.
+        #[arg(long)]
+        job: Option<PathBuf>,
+        #[arg(long)]
+        source: Option<PathBuf>,
+        #[arg(long)]
+        destination: Option<PathBuf>,
+        #[arg(long, default_value = "backup")]
+        name: String,
+        #[arg(long, value_enum, default_value = "balanced")]
+        profile: Tier,
+        /// Keep at most this many recent versions.
+        #[arg(long)]
+        keep_last: Option<usize>,
+        /// Drop versions older than this many days.
+        #[arg(long)]
+        keep_days: Option<u64>,
+        /// Write full snapshots only instead of delta snapshots.
+        #[arg(long)]
+        full: bool,
+        /// Seconds between runs when not using --once.
+        #[arg(long, default_value_t = 3600)]
+        interval: u64,
+        /// Run one backup now and exit.
+        #[arg(long)]
+        once: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum PasswdCommand {
+    /// Store a passphrase under an account name in the OS keychain.
+    Set {
+        account: String,
+        /// Passphrase value; falls back to CINDER_PASSPHRASE or a prompt.
+        #[arg(long)]
+        passphrase: Option<String>,
+    },
+    /// Remove a stored passphrase.
+    Remove { account: String },
 }
 
 #[derive(Subcommand)]
@@ -288,8 +361,19 @@ fn read_passphrase(explicit: Option<&String>) -> Result<String> {
         }
         return Ok(value);
     }
+    if let Ok(account) = std::env::var("CINDER_KEYCHAIN_ENTRY") {
+        if account.is_empty() {
+            bail!("CINDER_KEYCHAIN_ENTRY must not be empty");
+        }
+        let secret = passwords::get(&account)
+            .with_context(|| format!("unable to read keychain entry {account}"))?;
+        if secret.is_empty() {
+            bail!("keychain entry {account} is empty");
+        }
+        return Ok(secret);
+    }
     if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
-        bail!("passphrase required: use CINDER_PASSPHRASE or an interactive terminal prompt");
+        bail!("passphrase required: use CINDER_PASSPHRASE, CINDER_KEYCHAIN_ENTRY, or an interactive terminal prompt");
     }
     rpassword::prompt_password("Cinder passphrase: ")
         .context("unable to read passphrase securely")
@@ -299,6 +383,17 @@ fn read_passphrase(explicit: Option<&String>) -> Result<String> {
             }
             Ok(value)
         })
+}
+
+fn resolve_scanner(explicit: Option<&String>) -> Result<Option<Vec<String>>> {
+    if let Some(command) = explicit {
+        let parsed = cinder_core::scan::parse_command(command);
+        if parsed.is_empty() {
+            bail!("--scanner must not be empty");
+        }
+        return Ok(Some(parsed));
+    }
+    Ok(cinder_core::scan::scanner_from_env())
 }
 
 fn read_foreign_password(explicit: Option<&String>) -> Result<Option<String>> {
@@ -409,6 +504,32 @@ fn rar_first_volume_path(output: &std::path::Path) -> PathBuf {
 }
 
 fn main() -> Result<()> {
+    // Self-extracting executables: when started with no arguments and an
+    // embedded archive trailer is present, extract into the current directory.
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if args.len() <= 1 {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Ok(Some(_)) = cinder_core::locate_embedded(&exe) {
+                let output = std::env::var_os("CINDER_SFX_OUTPUT")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| {
+                        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+                    });
+                let pass = std::env::var("CINDER_PASSPHRASE")
+                    .ok()
+                    .filter(|value| !value.is_empty());
+                let stats = cinder_core::extract_embedded(&exe, &output, pass.as_deref())?;
+                println!(
+                    "extracted {} files and {} dirs into {} ({} bytes)",
+                    stats.files_written,
+                    stats.dirs_created,
+                    output.display(),
+                    stats.bytes_written
+                );
+                return Ok(());
+            }
+        }
+    }
     let cli = Cli::parse();
     println!("{BANNER}");
     run(cli)
@@ -427,7 +548,11 @@ fn run(cli: Cli) -> Result<()> {
             threads,
             rar_version,
             volume_size,
+            recovery_record,
         } => {
+            if recovery_record && format != OutFormat::Cinder {
+                bail!("--recovery-record is available only with cinder output");
+            }
             if volume_size.is_some() && format != OutFormat::Rar {
                 bail!("--volume-size is available only with --format rar");
             }
@@ -534,6 +659,7 @@ fn run(cli: Cli) -> Result<()> {
                 chunk_params: ChunkParams::default(),
                 worker_count: threads.map(usize::from),
                 encryption_passphrase: passphrase,
+                recovery_record,
             };
             let bar = new_bar(Some(0));
             let sink = compress_progress(&bar);
@@ -569,7 +695,9 @@ fn run(cli: Cli) -> Result<()> {
             overwrite,
             no_symlinks,
             passphrase,
+            scanner,
         } => {
+            let scanner = resolve_scanner(scanner.as_ref())?;
             let native = looks_like_cinder(&archive);
             if !native {
                 let opts = cinder_formats::ExtractOptions {
@@ -578,7 +706,8 @@ fn run(cli: Cli) -> Result<()> {
                     ..cinder_formats::ExtractOptions::default()
                 };
                 let started = Instant::now();
-                let summary = cinder_formats::extract(&archive, &output, &opts)?;
+                let summary =
+                    extract_foreign_with_scan(&archive, &output, &opts, scanner.as_deref())?;
                 println!(
                     "extracted {} files ({} dirs), {} in {}",
                     summary.files,
@@ -602,6 +731,7 @@ fn run(cli: Cli) -> Result<()> {
                 } else {
                     None
                 },
+                scan_command: scanner,
             };
             let started = Instant::now();
             let stats = extract_archive(&archive, &output, &opts)?;
@@ -679,7 +809,9 @@ fn run(cli: Cli) -> Result<()> {
             output,
             overwrite,
             passphrase,
+            scanner,
         } => {
+            let scanner = resolve_scanner(scanner.as_ref())?;
             let started = Instant::now();
             if looks_like_cinder(&archive) {
                 let needs_pw = archive_is_encrypted(&archive)?;
@@ -692,6 +824,7 @@ fn run(cli: Cli) -> Result<()> {
                     } else {
                         None
                     },
+                    scan_command: scanner,
                 };
                 let stats = extract_archive(&archive, &output, &opts)?;
                 println!(
@@ -707,7 +840,8 @@ fn run(cli: Cli) -> Result<()> {
                     password: read_foreign_password(passphrase.as_ref())?,
                     ..cinder_formats::ExtractOptions::default()
                 };
-                let summary = cinder_formats::extract(&archive, &output, &opts)?;
+                let summary =
+                    extract_foreign_with_scan(&archive, &output, &opts, scanner.as_deref())?;
                 println!(
                     "extracted {} files ({} dirs), {} in {}",
                     summary.files,
@@ -903,6 +1037,95 @@ fn run(cli: Cli) -> Result<()> {
             let signed = cinder_core::verify_signature(&archive, &signature, secret.as_deref())?;
             println!("signature verified for public key {}", signed.public_key);
         }
+        Command::Repair { archive, recovery } => {
+            let report = cinder_core::repair_archive(&archive, recovery.as_deref())?;
+            if report.damaged_blocks == 0 {
+                println!("no damage found; archive verified against recovery record");
+            } else {
+                println!(
+                    "repaired {} of {} damaged blocks ({} verified)",
+                    report.repaired_blocks,
+                    report.damaged_blocks,
+                    if report.verified { "OK" } else { "FAILED" }
+                );
+            }
+        }
+        Command::Sfx { archive, output } => {
+            let exe = std::env::current_exe()?;
+            let bytes = cinder_core::create_sfx(&exe, &archive, &output)?;
+            println!(
+                "created self-extracting archive {} ({} bytes)",
+                output.display(),
+                HumanBytes(bytes)
+            );
+        }
+        Command::Passwd { command } => match command {
+            PasswdCommand::Set {
+                account,
+                passphrase,
+            } => {
+                let secret = if let Some(value) = passphrase {
+                    value
+                } else if let Ok(value) = std::env::var("CINDER_PASSPHRASE") {
+                    value
+                } else {
+                    if !std::io::stdin().is_terminal() {
+                        bail!("passphrase required: use --passphrase or CINDER_PASSPHRASE");
+                    }
+                    let first = rpassword::prompt_password("New passphrase: ")?;
+                    let second = rpassword::prompt_password("Repeat passphrase: ")?;
+                    if first != second {
+                        bail!("passphrases do not match");
+                    }
+                    first
+                };
+                passwords::set(&account, &secret)?;
+                println!("stored passphrase for {account} in the OS keychain");
+            }
+            PasswdCommand::Remove { account } => {
+                passwords::remove(&account)?;
+                println!("removed passphrase for {account}");
+            }
+        },
+        Command::BackupSchedule {
+            job,
+            source,
+            destination,
+            name,
+            profile,
+            keep_last,
+            keep_days,
+            full,
+            interval,
+            once,
+        } => {
+            let job = if let Some(path) = job {
+                cinder_core::load_backup_job(&path)?
+            } else {
+                let source = source.context("--source is required when --job is not set")?;
+                let destination =
+                    destination.context("--destination is required when --job is not set")?;
+                let mut job = cinder_core::BackupJob::new(&name, source, destination);
+                job.profile = match profile {
+                    Tier::Fast => "fast",
+                    Tier::Balanced => "balanced",
+                    Tier::Max => "max",
+                }
+                .to_string();
+                job.delta = !full;
+                job.keep_last = keep_last;
+                job.keep_days = keep_days;
+                job
+            };
+            loop {
+                let report = cinder_core::run_backup_job(&job, cinder_core::now_unix())?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if once {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(interval.max(1)));
+            }
+        }
     }
     Ok(())
 }
@@ -983,6 +1206,81 @@ fn optional_passphrase(
         return Ok(None);
     }
     Ok(Some(read_passphrase(explicit)?))
+}
+
+fn extract_foreign_with_scan(
+    archive: &std::path::Path,
+    output: &std::path::Path,
+    opts: &cinder_formats::ExtractOptions,
+    scanner: Option<&[String]>,
+) -> Result<cinder_formats::ExtractSummary> {
+    let Some(scanner) = scanner else {
+        return Ok(cinder_formats::extract(archive, output, opts)?);
+    };
+    let parent = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    fs::create_dir_all(parent)?;
+    let stage = parent.join(format!(
+        ".cinder-scan-stage-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    fs::create_dir_all(&stage)?;
+    let stage_opts = cinder_formats::ExtractOptions {
+        overwrite: true,
+        max_total_raw: opts.max_total_raw,
+        password: opts.password.clone(),
+    };
+    let result = (|| -> Result<cinder_formats::ExtractSummary> {
+        cinder_formats::extract(archive, &stage, &stage_opts)?;
+        let root = fs::canonicalize(&stage)?;
+        let mut summary = cinder_formats::ExtractSummary::default();
+        move_scanned_tree(&root, &root, output, opts.overwrite, scanner, &mut summary)?;
+        Ok(summary)
+    })();
+    fs::remove_dir_all(&stage).ok();
+    result
+}
+
+fn move_scanned_tree(
+    root: &std::path::Path,
+    current: &std::path::Path,
+    output: &std::path::Path,
+    overwrite: bool,
+    scanner: &[String],
+    summary: &mut cinder_formats::ExtractSummary,
+) -> Result<()> {
+    for entry in fs::read_dir(current)? {
+        let entry = entry?;
+        let path = entry.path();
+        let rel = path.strip_prefix(root)?;
+        let dest = output.join(rel);
+        let metadata = fs::symlink_metadata(&path)?;
+        if metadata.is_dir() {
+            fs::create_dir_all(&dest)?;
+            summary.dirs += 1;
+            move_scanned_tree(root, &path, output, overwrite, scanner, summary)?;
+        } else if metadata.is_file() {
+            cinder_core::scan::scan_file(&path, scanner)?;
+            if dest.exists() && !overwrite {
+                bail!("refusing to overwrite existing {}", dest.display());
+            }
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            if dest.exists() && overwrite {
+                fs::remove_file(&dest)?;
+            }
+            fs::rename(&path, &dest)?;
+            summary.files += 1;
+            summary.bytes += metadata.len();
+        }
+    }
+    Ok(())
 }
 
 fn tempfile_dir() -> Result<PathBuf> {

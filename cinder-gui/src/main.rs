@@ -457,6 +457,7 @@ struct NewDialog {
     tier_idx: usize,
     solid: bool,
     encrypt: bool,
+    recovery: bool,
     replace_output: bool,
     pass1: String,
     pass2: String,
@@ -475,6 +476,7 @@ impl Default for NewDialog {
             tier_idx: 1,
             solid: true,
             encrypt: false,
+            recovery: false,
             replace_output: false,
             pass1: String::new(),
             pass2: String::new(),
@@ -505,6 +507,33 @@ struct MixedDropDialog {
     show: bool,
     archives: Vec<PathBuf>,
     sources: Vec<PathBuf>,
+}
+
+#[derive(Clone)]
+struct BackupDialog {
+    show: bool,
+    source: String,
+    destination: String,
+    name: String,
+    keep_last: String,
+    keep_days: String,
+    delta: bool,
+    message: String,
+}
+
+impl Default for BackupDialog {
+    fn default() -> Self {
+        Self {
+            show: false,
+            source: String::new(),
+            destination: String::new(),
+            name: "backup".into(),
+            keep_last: "5".into(),
+            keep_days: String::new(),
+            delta: true,
+            message: String::new(),
+        }
+    }
 }
 
 enum ShellRequest {
@@ -575,6 +604,8 @@ pub struct CinderApp {
     xdlg: ExtractDialog,
     batch_dlg: BatchExtractDialog,
     mixed_drop: MixedDropDialog,
+    backup_dlg: BackupDialog,
+    i18n: cinder_core::Translator,
     error_popup: Option<String>,
     seen_drops: HashSet<PathBuf>,
     /// Set while an "open" job runs: (path, kind-label).
@@ -616,6 +647,8 @@ impl CinderApp {
             },
             batch_dlg: BatchExtractDialog::default(),
             mixed_drop: MixedDropDialog::default(),
+            backup_dlg: BackupDialog::default(),
+            i18n: cinder_core::Translator::from_env(),
             error_popup: None,
             seen_drops: HashSet::new(),
             pending_open: None,
@@ -732,6 +765,7 @@ impl CinderApp {
                     self.set_status_ok(msg);
                     let refresh_filesystem = label.starts_with("create")
                         || label.starts_with("compress")
+                        || label == "backup"
                         || ((label.starts_with("extract") || label == "batch-extract")
                             && self.archive.is_none());
                     if refresh_filesystem {
@@ -965,6 +999,7 @@ impl CinderApp {
             self.xdlg.show = false;
             self.batch_dlg.show = false;
             self.mixed_drop.show = false;
+            self.backup_dlg.show = false;
             self.error_popup = None;
         }
         if self.job.is_some() {
@@ -1052,6 +1087,7 @@ impl eframe::App for CinderApp {
         self.extract_dialog(ui.ctx());
         self.batch_extract_dialog(ui.ctx());
         self.mixed_drop_dialog(ui.ctx());
+        self.backup_dialog(ui.ctx());
         self.error_dialog(ui.ctx());
         self.drop_overlay(ui.ctx());
     }
@@ -1229,6 +1265,12 @@ impl CinderApp {
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         let busy = self.job.is_some();
+        let tr_new = self.i18n.tr("New").to_string();
+        let tr_open = self.i18n.tr("Open").to_string();
+        let tr_backup = self.i18n.tr("Backup").to_string();
+        let tr_extract = self.i18n.tr("Extract").to_string();
+        let tr_test = self.i18n.tr("Test").to_string();
+        let tr_close = self.i18n.tr("Close").to_string();
         egui::Frame::new()
             .fill(BG_ELEVATED)
             .corner_radius(CornerRadius::same(9))
@@ -1239,7 +1281,7 @@ impl CinderApp {
                         if action_button(
                             ui,
                             UiIcon::Add,
-                            "New",
+                            &tr_new,
                             "Create a new archive (Ctrl/Cmd+N)",
                             true,
                         )
@@ -1258,7 +1300,7 @@ impl CinderApp {
                         if action_button(
                             ui,
                             UiIcon::Open,
-                            "Open",
+                            &tr_open,
                             "Open a Cinder, 7z, RAR, ZIP, TAR, Gzip, XZ, or Zstandard archive (Ctrl/Cmd+O)",
                             false,
                         )
@@ -1269,13 +1311,24 @@ impl CinderApp {
                                 self.open_archive(&p, String::new());
                             }
                         }
+                        if action_button(
+                            ui,
+                            UiIcon::Folder,
+                            &tr_backup,
+                            "Create a backup job or run a snapshot now",
+                            false,
+                        )
+                        .clicked()
+                        {
+                            self.open_backup_dialog();
+                        }
 
                         ui.separator();
                         ui.add_enabled_ui(self.archive.is_some(), |ui| {
                             if action_button(
                                 ui,
                                 UiIcon::Extract,
-                                "Extract",
+                                &tr_extract,
                                 "Extract every member into a new folder (Ctrl/Cmd+E)",
                                 false,
                             )
@@ -1307,7 +1360,7 @@ impl CinderApp {
                             if action_button(
                                 ui,
                                 UiIcon::Verify,
-                                "Test",
+                                &tr_test,
                                 "Verify the archive without extracting files (Ctrl/Cmd+T)",
                                 false,
                             )
@@ -1318,7 +1371,7 @@ impl CinderApp {
                             if action_button(
                                 ui,
                                 UiIcon::Close,
-                                "Close",
+                                &tr_close,
                                 "Return to the file browser",
                                 false,
                             )
@@ -2190,6 +2243,11 @@ impl CinderApp {
                     }
                 });
 
+                if d.format_idx == 0 {
+                    ui.checkbox(&mut d.recovery, "Add recovery record (repair damaged blocks)")
+                        .on_hover_text("Store Reed-Solomon parity in a .crec sidecar so cinder repair can rebuild corrupted or missing blocks.");
+                }
+
                 ui.add_enabled_ui(supports_password, |ui| {
                     let encryption_help = match d.format_idx {
                         0 => "Protect contents with Argon2id and XChaCha20-Poly1305",
@@ -2253,6 +2311,7 @@ impl CinderApp {
         let format_idx = self.new_dlg.format_idx;
         let tier_idx = self.new_dlg.tier_idx;
         let solid = self.new_dlg.solid;
+        let recovery = self.new_dlg.recovery;
         let replace_output = self.new_dlg.replace_output;
         let rar_version = RAR_VERSIONS[self.new_dlg.rar_version_idx].1;
         let rar_volume_size = self
@@ -2278,6 +2337,7 @@ impl CinderApp {
                     },
                     solid_small_files: solid,
                     encryption_passphrase: passphrase,
+                    recovery_record: recovery && format_idx == 0,
                     ..CompressOptions::default()
                 };
                 let tx2 = tx.clone();
@@ -2812,6 +2872,7 @@ impl CinderApp {
                     symlink_policy: SymlinkPolicy::PreserveSafe,
                     overwrite,
                     passphrase: (!pass.is_empty()).then_some(pass),
+                    scan_command: cinder_core::scan::scanner_from_env(),
                 };
                 if all {
                     extract_archive(&path, &dest, &opts)
@@ -2917,6 +2978,163 @@ impl CinderApp {
         self.job = Some(job);
     }
 
+    fn open_backup_dialog(&mut self) {
+        let source = self.cwd.clone();
+        let name = source.file_name().map_or_else(
+            || "backup".to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let destination = self.cwd.join(format!("{name}-backups"));
+        self.backup_dlg = BackupDialog {
+            show: true,
+            source: source.display().to_string(),
+            destination: destination.display().to_string(),
+            name,
+            keep_last: "5".into(),
+            keep_days: String::new(),
+            delta: true,
+            message: String::new(),
+        };
+    }
+
+    fn backup_dialog(&mut self, ctx: &egui::Context) {
+        if !self.backup_dlg.show {
+            return;
+        }
+        let tr_title = self.i18n.tr("Backup job").to_string();
+        let tr_source = self.i18n.tr("Source").to_string();
+        let tr_destination = self.i18n.tr("Destination").to_string();
+        let tr_browse = self.i18n.tr("Browse").to_string();
+        let tr_save = self.i18n.tr("Save job").to_string();
+        let tr_run = self.i18n.tr("Run backup now").to_string();
+        let tr_cancel = self.i18n.tr("Cancel").to_string();
+        let mut dialog = self.backup_dlg.clone();
+        let mut open = dialog.show;
+        let mut cancel = false;
+        let mut run = false;
+        let mut save = false;
+        egui::Window::new(tr_title.as_str())
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                section_heading(
+                    ui,
+                    "Backup job",
+                    "Scheduled snapshots with retention",
+                    "Create timestamped snapshots with delta versions, then prune old copies according to your policy.",
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    icon_slot(ui, UiIcon::Folder, TEXT_DIM);
+                    ui.label(egui::RichText::new(tr_source.as_str()).strong());
+                    ui.add(egui::TextEdit::singleline(&mut dialog.source).desired_width(330.0));
+                    if action_button(ui, UiIcon::Folder, tr_browse.as_str(), "Pick the folder to back up", false).clicked() {
+                        if let Some(path) = pick_folder() {
+                            dialog.source = path.display().to_string();
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    icon_slot(ui, UiIcon::Folder, TEXT_DIM);
+                    ui.label(egui::RichText::new(tr_destination.as_str()).strong());
+                    ui.add(egui::TextEdit::singleline(&mut dialog.destination).desired_width(330.0));
+                    if action_button(ui, UiIcon::Folder, tr_browse.as_str(), "Pick the backup destination folder", false).clicked() {
+                        if let Some(path) = pick_folder() {
+                            dialog.destination = path.display().to_string();
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Job name");
+                    ui.add(egui::TextEdit::singleline(&mut dialog.name).desired_width(160.0));
+                    ui.checkbox(&mut dialog.delta, "Delta snapshots")
+                        .on_hover_text("Write incremental snapshots after the first full snapshot.");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Keep last");
+                    ui.add(egui::TextEdit::singleline(&mut dialog.keep_last).desired_width(56.0));
+                    ui.label("versions; older than");
+                    ui.add(egui::TextEdit::singleline(&mut dialog.keep_days).desired_width(56.0));
+                    ui.label("days (empty = unlimited)");
+                });
+                ui.label(
+                    egui::RichText::new("Save job writes a JSON definition you can schedule with: cinder backup-schedule --job <file> --once")
+                        .small()
+                        .color(TEXT_DIM),
+                );
+                if !dialog.message.is_empty() {
+                    ui.label(egui::RichText::new(&dialog.message).color(GREEN));
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if action_button(ui, UiIcon::Add, tr_run.as_str(), "Run this backup job now", true).clicked() {
+                        run = true;
+                    }
+                    if action_button(ui, UiIcon::File, tr_save.as_str(), "Save the job definition as JSON", false).clicked() {
+                        save = true;
+                    }
+                    if action_button(ui, UiIcon::Close, tr_cancel.as_str(), "Close without running", false).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if save {
+            match backup_job_from_dialog(&dialog) {
+                Ok(job) => {
+                    let safe: String = job
+                        .name
+                        .chars()
+                        .map(|c| {
+                            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                                c
+                            } else {
+                                '_'
+                            }
+                        })
+                        .collect();
+                    let path = job
+                        .destination
+                        .join(format!(".cinder-backup-{safe}.job.json"));
+                    match cinder_core::save_backup_job(&job, &path) {
+                        Ok(()) => dialog.message = format!("Saved job to {}", path.display()),
+                        Err(error) => dialog.message = format!("Save failed: {error}"),
+                    }
+                }
+                Err(error) => dialog.message = error,
+            }
+        }
+        if run {
+            match backup_job_from_dialog(&dialog) {
+                Ok(job) => {
+                    let spawned = spawn_job("backup", move |tx| {
+                        let result =
+                            match cinder_core::run_backup_job(&job, cinder_core::now_unix()) {
+                                Ok(report) => {
+                                    let created =
+                                        report.created.as_ref().map_or_else(String::new, |v| {
+                                            format!("{} ({})", v.file, v.kind)
+                                        });
+                                    Ok(format!(
+                                        "Backup complete: {created}; {} versions kept, {} pruned",
+                                        report.versions_kept,
+                                        report.pruned.len()
+                                    ))
+                                }
+                                Err(error) => Err(error.to_string()),
+                            };
+                        let _ = tx.send(JobEvent::Done(result));
+                    });
+                    self.job = Some(spawned);
+                    dialog.show = false;
+                }
+                Err(error) => dialog.message = error,
+            }
+        }
+        dialog.show = open && !cancel && dialog.show;
+        self.backup_dlg = dialog;
+    }
+
     fn error_dialog(&mut self, ctx: &egui::Context) {
         let Some(err) = self.error_popup.clone() else {
             return;
@@ -2937,6 +3155,40 @@ impl CinderApp {
             self.error_popup = None;
         }
     }
+}
+
+fn backup_job_from_dialog(dialog: &BackupDialog) -> Result<cinder_core::BackupJob, String> {
+    let source = dialog.source.trim();
+    let destination = dialog.destination.trim();
+    let name = dialog.name.trim();
+    if source.is_empty() {
+        return Err("Backup source is empty.".into());
+    }
+    if destination.is_empty() {
+        return Err("Backup destination is empty.".into());
+    }
+    if name.is_empty() {
+        return Err("Backup job name is empty.".into());
+    }
+    let keep_last = parse_optional_usize(&dialog.keep_last, "Keep last")?.map(|v| v as usize);
+    let keep_days = parse_optional_usize(&dialog.keep_days, "Keep days")?;
+    let mut job =
+        cinder_core::BackupJob::new(name, PathBuf::from(source), PathBuf::from(destination));
+    job.delta = dialog.delta;
+    job.keep_last = keep_last;
+    job.keep_days = keep_days;
+    Ok(job)
+}
+
+fn parse_optional_usize(value: &str, label: &str) -> Result<Option<u64>, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    trimmed
+        .parse::<u64>()
+        .map(Some)
+        .map_err(|_| format!("{label} must be a whole number."))
 }
 
 fn run_cinder_test(path: &Path, pass: String, tx: &Sender<JobEvent>) -> Result<String, String> {
@@ -3098,6 +3350,7 @@ fn extract_one_archive(
             symlink_policy: SymlinkPolicy::PreserveSafe,
             overwrite,
             passphrase: (!passphrase.is_empty()).then(|| passphrase.to_string()),
+            scan_command: cinder_core::scan::scanner_from_env(),
         };
         extract_archive(archive, destination, &options)
             .map(|stats| {

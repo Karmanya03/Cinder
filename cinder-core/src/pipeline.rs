@@ -79,6 +79,9 @@ pub struct CompressOptions {
     /// When set, payloads and manifest are sealed with XChaCha20-Poly1305
     /// under an Argon2id-derived key.
     pub encryption_passphrase: Option<String>,
+    /// Write a Reed-Solomon recovery sidecar (`<archive>.crec`) after the
+    /// archive is complete.
+    pub recovery_record: bool,
 }
 
 impl Default for CompressOptions {
@@ -90,6 +93,7 @@ impl Default for CompressOptions {
             chunk_params: ChunkParams::default(),
             worker_count: None,
             encryption_passphrase: None,
+            recovery_record: false,
         }
     }
 }
@@ -832,9 +836,13 @@ pub fn compress_paths(
     };
 
     let region = manifest.encode()?;
+    let stored_recovery = opts.recovery_record;
     outcome
         .sink
         .finish(&region, keys.as_ref().as_ref(), &salt)?;
+    if stored_recovery {
+        crate::recovery::write_recovery_record(output)?;
+    }
 
     let archive_bytes = fs::metadata(output)?.len();
     Ok(CompressionStats {

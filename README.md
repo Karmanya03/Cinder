@@ -75,6 +75,13 @@ and benchmark your own corpus before making a production choice.
 | Delta snapshots | Changed-file archives with base-digest validation and safe apply. |
 | Persistent chunk index | Versioned, locked metadata index for snapshot families. |
 | Signed manifests | Detached Ed25519 signatures cover archive and deterministic manifest digests. |
+| Recovery records | Optional Reed-Solomon parity sidecar (`--recovery-record`) and `cinder repair` rebuild damaged or missing blocks. |
+| Self-extracting archives | `cinder sfx` embeds a native archive in a standalone executable that extracts with no installed archiver. |
+| OS keychain passwords | `cinder passwd` stores passphrases in Windows DPAPI, macOS Keychain, or Linux Secret Service. |
+| Malware scanner hook | Optional ClamAV or custom scanner runs on extracted files before they reach their final path. |
+| Backup jobs | Timestamped full/delta snapshots with retention pruning, in the GUI and `cinder backup-schedule`. |
+| Localization and OS menus | Gettext `.po` strings plus Windows Explorer, macOS Quick Actions, and Linux file-manager menus. |
+| Comparison benchmarks | Reproducible Cinder vs 7-Zip vs WinRAR scripts for Silesia and Canterbury corpora. |
 
 ## Compression profiles
 
@@ -175,6 +182,24 @@ cinder delta apply snapshot.cnd workspace.delta.cnd --output restored
 cinder keygen ~/.config/cinder/release.key
 cinder sign snapshot.cnd --key ~/.config/cinder/release.key
 cinder verify-signature snapshot.cnd
+
+# Recovery record and repair
+cinder compress ./vault --output vault.cnd --recovery-record
+cinder repair vault.cnd
+
+# Windows self-extracting archive
+cinder sfx vault.cnd --output vault-setup.exe
+
+# OS keychain passphrase store
+cinder passwd set vault-account
+set CINDER_KEYCHAIN_ENTRY=vault-account
+cinder compress ./private --output private.cnd --encrypt
+
+# External scanner hook (for example ClamAV)
+cinder extract vault.cnd --output restored --scanner "clamdscan {path}"
+
+# Backup job scheduler (one run with retention)
+cinder backup-schedule --source ./workspace --destination ./backups --name workspace --keep-last 5 --once
 ```
 
 Every real command starts with the Cinder banner. `cinder --help` stays clean
@@ -201,7 +226,11 @@ The GUI uses the Cinder logo as its window icon and in-app mark. It includes:
 - a persistent Tips panel with workflow guidance;
 - progress reporting without blocking the interface;
 - native archive verification and encrypted archive unlock;
-- keyboard shortcuts: Ctrl/Cmd+N, O, E, T, A, and Escape.
+- keyboard shortcuts: Ctrl/Cmd+N, O, E, T, A, and Escape;
+- a Backup job dialog with delta snapshots, retention settings, JSON job saving,
+  and a Run now action;
+- an optional recovery-record checkbox for native archives;
+- gettext `.po` localization with English, Spanish, and German UI strings.
 
 On Windows, build the GUI and add the Cinder submenu to the current user's
 Explorer menus:
@@ -224,6 +253,17 @@ To launch the GUI directly:
 ```powershell
 cargo run --release -p cinder-gui
 ```
+
+macOS Finder Quick Actions and Linux Nautilus/Dolphin menus use the same GUI
+shell flags:
+
+```bash
+./scripts/install-macos-services.sh /path/to/cinder-gui
+./scripts/install-linux-menu.sh /path/to/cinder-gui
+```
+
+UI strings live in `locales/*.po`. New translations follow the gettext `.po`
+format; set `CINDER_LOCALE` to select a language at runtime.
 
 ## Supported platforms
 
@@ -275,9 +315,16 @@ flowchart LR
   extraction accept modern `.partNN.rar`, legacy `.rar`/`.r00`, and numbered
   `.001` sets when the RAR signature is present. 7z and RAR support passwords;
   older RAR generations use their legacy encryption behavior.
+- Recovery records use a separate `.crec` sidecar so existing `.cnd` readers
+  stay compatible. Repair verifies the reconstructed archive against the
+  recorded full-archive BLAKE3 digest before replacing the damaged file.
+- External scanners run on temporary files before they are moved to the final
+  destination. A non-zero scanner status aborts extraction and removes the
+  staged file.
 
 Do not treat encryption as a substitute for key management. Keep passphrases
-out of shell history and use `CINDER_PASSPHRASE` or an external secret store.
+out of shell history and use `CINDER_PASSPHRASE`, the OS keychain through
+`cinder passwd` plus `CINDER_KEYCHAIN_ENTRY`, or an external secret store.
 
 ## Performance engineering
 
@@ -307,6 +354,16 @@ same corpus, settings, filesystem, CPU, and extraction checks against each
 tool. "Perfect quality" here means exact lossless restoration—not a claim
 that one algorithm produces the smallest possible file for every input.
 
+The local comparison suite lives in [`benchmarks/`](benchmarks/README.md):
+
+```bash
+./benchmarks/fetch-corpora.sh ./corpora
+./benchmarks/compare.sh ./corpora/silesia ./benchmark-results
+```
+
+It measures Cinder, 7-Zip, and WinRAR/RAR on the same corpus, extracts every
+archive, and verifies the restored tree byte-for-byte.
+
 ## Development
 
 ```bash
@@ -323,6 +380,8 @@ cinder-core/      chunking, codecs, archive format, crypto, extraction
 cinder-formats/   7z/RAR/ZIP/TAR/Gzip/XZ/Zstd adapters and safety guards
 cinder-cli/       clap CLI, progress UI, release binary
 cinder-gui/       egui desktop interface
+locales/          gettext .po UI translations
+benchmarks/       reproducible Cinder vs 7-Zip vs WinRAR suite
 assets/           Cinder logo and release branding
 docs/             benchmarks and architecture notes
 fuzz/             cargo-fuzz archive/parser targets
@@ -356,6 +415,12 @@ Before publishing a release:
 - [x] Native iOS document-picker/share-sheet shell and signed IPA pipeline
 - [x] Delta snapshots and persistent cross-archive chunk indexes
 - [x] Signed manifests and reproducible release attestations
+- [x] Reed-Solomon recovery records and `cinder repair`
+- [x] Self-extracting archive creation (`cinder sfx`)
+- [x] OS-keychain passphrase storage and external scanner hook
+- [x] Backup jobs with delta snapshots and retention pruning
+- [x] Gettext localization and macOS/Linux file-manager integration
+- [x] Reproducible Cinder vs 7-Zip vs WinRAR benchmark suite
 
 ## License
 

@@ -33,6 +33,11 @@ flowchart TB
         INDEX["Persistent .cidx metadata index"]
         DELTA["Delta descriptor + changed-file archive"]
         SIGN["Detached Ed25519 manifest signature"]
+        RECOVERY["Reed-Solomon .crec recovery record + repair"]
+        SFX["SFX trailer + embedded extraction"]
+        SCAN["External scanner pre-write hook"]
+        BACKUP["Backup jobs: snapshots, deltas, retention"]
+        I18N["Gettext .po localization loader"]
     end
 
     CLI --> WALK
@@ -46,6 +51,15 @@ flowchart TB
     READER --> SAFE
     READER --> INDEX
     READER --> SIGN
+    WRITER --> RECOVERY
+    RECOVERY --> READER
+    READER --> SCAN
+    SCAN --> SAFE
+    WRITER --> SFX
+    BACKUP --> WRITER
+    BACKUP --> DELTA
+    GUI --> I18N
+    CLI --> I18N
     WALK --> DELTA
     DELTA --> WRITER
     SAFE --> CLI
@@ -202,6 +216,77 @@ directory. The Android source shell and Rust JNI bridge are in `mobile/android`
 and `mobile/native`; the SwiftUI iOS source shell is in `mobile/ios`. Signing
 stays outside the source tree and is activated only by protected CI credentials.
 
+## Reliability and safety additions (v2.0)
+
+```mermaid
+flowchart LR
+    ARCHIVE[.cnd archive] --> RECORD[.crec sidecar\nBLAKE3 block hashes + RS parity]
+    DAMAGED[Damaged archive] --> REPAIR[repair: verify blocks, solve erased shards\nper group, check full-archive digest]
+    REPAIR --> FIXED[Restored .cnd]
+    RECORD --> REPAIR
+    STUB[CLI executable] --> SFX[appended archive + 24-byte trailer]
+    SFX --> SELFEXTRACT[no-arg start extracts into CWD]
+    BACKUPJOB[backup job JSON] --> SNAPSHOT[timestamped full/delta snapshots]
+    SNAPSHOT --> RETENTION[keep-last / keep-days pruning + delta rebase]
+    EXTRACT[extracted data] --> STAGE[temp file] --> SCANNER[external scanner] --> FINAL[final destination]
+```
+
+### Recovery record
+
+The sidecar `<archive>.crec` stores the archive length, full BLAKE3 digest,
+block shard size, per-block BLAKE3 hashes, and Cauchy Reed-Solomon parity
+blocks over GF(256). Blocks are grouped: 64 data shards and 6 parity shards
+per group, so any 6 damaged or missing blocks per group can be reconstructed.
+The `.cnd` container itself is unchanged, preserving CINDERv1 compatibility.
+`cinder repair` detects damaged blocks from the stored hashes, solves the
+erased shards from surviving data and parity, and writes the archive only
+after the full-archive digest matches.
+
+### Self-extracting archives
+
+`cinder sfx <archive> --output <file>` copies the CLI executable, appends the
+archive bytes, and writes a 24-byte trailer with the payload offset, length,
+and `CNDSFX01` magic. When the executable starts with no arguments it finds
+the trailer, copies the embedded archive to a temporary file, and runs the
+normal extraction path. Existing CINDERv1 safety limits still apply.
+
+### Backup jobs
+
+`cinder-core::backup` defines a JSON job (source, destination, profile, delta
+mode, `keep_last`, `keep_days`). The first run writes a full snapshot; later
+runs write delta snapshots against the latest full base. Retention deletes
+unneeded versions; if a base snapshot is dropped while surviving deltas still
+reference it, those deltas are first materialized into full snapshots. The
+GUI exposes a Backup job dialog and `cinder backup-schedule` runs once or on
+an interval.
+
+### Password store and scanner hook
+
+`cinder passwd set|remove` stores passphrases in the OS keychain (Windows
+DPAPI, macOS Keychain, Linux Secret Service via `secret-tool`).
+`CINDER_KEYCHAIN_ENTRY` selects a stored entry when `CINDER_PASSPHRASE` is
+unset. `CINDER_SCANNER` or `--scanner` configures an external scanner: native
+extraction writes staged files and scans them before the final move, while
+foreign formats extract to a sibling staging directory, scan every file, and
+move the accepted tree into place. A non-zero scanner status aborts the run
+and removes staged data.
+
+### Localization and OS integration
+
+UI strings are gettext `.po` files in `locales/` loaded by `cinder-core::i18n`.
+Missing keys fall back to the English source string. Windows uses the existing
+Explorer registry menus; `scripts/install-macos-services.sh` installs Finder
+Quick Actions and `scripts/install-linux-menu.sh` installs Nautilus scripts
+and a Dolphin service menu.
+
+### Comparison benchmarks
+
+`benchmarks/compare.sh` and `benchmarks/compare.ps1` run Cinder, 7-Zip, and
+WinRAR/RAR on one corpus, record size and timing, extract each archive, and
+verify the restored tree byte-for-byte. `benchmarks/fetch-corpora.sh` fetches
+Silesia and Canterbury. Results are written as Markdown and JSON with tool
+settings recorded.
+
 ## Extension points
 
 - Add a codec by implementing `Codec`, assigning a stable `CodecId`, and
@@ -211,6 +296,10 @@ stays outside the source tree and is activated only by protected CI credentials.
   parsing or safety logic.
 - Add a mobile shell against core APIs; keep provider and permission code out
   of `cinder-core`.
+- Add recovery-record formats or stronger parity by extending `recovery.rs`
+  while keeping the `.crec` version field explicit.
+- Add scanner presets without changing extraction by extending `scan.rs`.
+- Add a translation by copying `locales/en.po` to `locales/<lang>.po`.
 - The persistent index and delta modules preserve manifest semantics while
   enabling snapshot-family reuse without changing CINDERv1 readers.
 - Release artifacts are checksumed and attested by GitHub Actions; mobile

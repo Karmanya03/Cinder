@@ -1,0 +1,42 @@
+# Cinder UI strings (English source)
+msgid ""
+msgstr "Project-Id-Version: cinder 2.0\nLanguage: en\nMIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\n"
+
+msgid "New"
+msgstr "New"
+
+msgid "Open"
+msgstr "Open"
+
+msgid "Backup"
+msgstr "Backup"
+
+msgid "Extract"
+msgstr "Extract"
+
+msgid "Test"
+msgstr "Test"
+
+msgid "Close"
+msgstr "Close"
+
+msgid "Cancel"
+msgstr "Cancel"
+
+msgid "Browse"
+msgstr "Browse"
+
+msgid "Backup job"
+msgstr "Backup job"
+
+msgid "Source"
+msgstr "Source"
+
+msgid "Destination"
+msgstr "Destination"
+
+msgid "Save job"
+msgstr "Save job"
+
+msgid "Run backup now"
+msgstr "Run backup now"
