@@ -1,6 +1,6 @@
 [package]
 name = "cinder-formats"
-version = "2.0.0"
+version = "2.0.1"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/Karmanya03/Cinder"
@@ -8,7 +8,7 @@ readme = "../README.md"
 description = "Multi-format archive adapters (zip/tar/gz/zst/xz) for Cinder with shared safety guarantees"
 
 [dependencies]
-cinder-core = { version = "2.0.0", path = "../cinder-core" }
+cinder-core = { version = "2.0.1", path = "../cinder-core" }
 flate2 = "1.1.9"
 liblzma = "0.4.8"
 rars = { version = "0.11.0", default-features = false, features = ["encryption", "parallel", "write"] }
@@ -17,5 +17,5 @@ tar = "0.4.46"
 thiserror = "2.0.20"
 tempfile = "3.27.0"
 walkdir = "2.5.0"
-zip = "9.0.0"
-zstd = "0.13.3"
+zip = "9.10.1"
+zstd = "0.13.6"

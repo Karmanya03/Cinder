@@ -1,6 +1,6 @@
 [package]
 name = "cinder-core"
-version = "2.0.0"
+version = "2.0.1"
 edition = "2021"
 description = "Deduplicating, seekable, optionally encrypted compressor/archiver library"
 license = "MIT"
@@ -12,7 +12,7 @@ argon2 = "0.5.3"
 blake3 = { version = "1.8.7", features = ["serde"] }
 chacha20poly1305 = "0.11.0"
 crossbeam-channel = "0.5.16"
-ed25519-dalek = "2.2.0"
+ed25519-dalek = "3.0.0"
 fastcdc = "4.0.1"
 getrandom = "0.4.3"
 ignore = "0.4.33"
@@ -21,17 +21,17 @@ libc = "0.2.174"
 memmap2 = "0.9.11"
 rayon = "1.12.0"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+serde_json = "1.0.157"
 thiserror = "2.0.20"
 walkdir = "2.5.0"
 zeroize = "1.9.0"
-zstd = "0.13.3"
+zstd = "0.13.6"
 
 [dev-dependencies]
 criterion = "0.8.2"
 proptest = "1.11.0"
 tempfile = "3.27.0"
-zstd = "0.13.3"
+zstd = "0.13.6"
 
 [[bench]]
 name = "pipeline_bench"

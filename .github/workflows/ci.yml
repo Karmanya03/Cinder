@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   security:
     name: Security and supply-chain checks
@@ -16,15 +20,15 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Rust security tools
         run: |
           cargo install cargo-audit --locked
           cargo install cargo-deny --locked
-      - name: Update vulnerable ZIP dependency
-        run: |
-          cargo update -p zip
-          cargo update -p chacha20
+      - name: Verify committed lockfile
+        run: cargo metadata --locked --format-version 1 > /dev/null
       - name: RustSec advisory scan
         run: cargo audit
       - name: Dependency policy scan
@@ -41,6 +45,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -48,8 +54,8 @@ jobs:
       - name: Formatting
         run: cargo fmt --all -- --check
       - name: Compile workspace
-        run: cargo check --workspace
+        run: cargo check --locked --workspace
       - name: Test workspace
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings

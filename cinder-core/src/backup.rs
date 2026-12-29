@@ -471,8 +471,7 @@ mod tests {
 
     #[test]
     fn full_and_delta_snapshots_prune_old_versions() {
-        let dir = std::env::temp_dir().join(format!("cinder-backup-{}", std::process::id()));
-        fs::remove_dir_all(&dir).ok();
+        let dir = unique_temp_dir("backup-test").unwrap();
         let source = dir.join("source");
         let destination = dir.join("dest");
         fs::create_dir_all(&source).unwrap();

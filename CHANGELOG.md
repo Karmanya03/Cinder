@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.0.1 - 2026-12-29
+
+- Updated vulnerable dependencies: `curve25519-dalek` 5.1, `ed25519-dalek`
+  3.0, `serde_json` 1.0.157, `zip` 9.10, `zstd` 0.13.6/0.14.6,
+  `zstd-safe` 8.5, `zbus` 5.19.2, `url` 2.5.9, `rustix` 1.1.6, and
+  `ctutils` 0.4.9.
+- Hardened CI and release workflows: locked dependency installs, a blocking
+  RustSec audit in both workflows, read-only tokens on build jobs, and no
+  in-CI lockfile mutation.
+- Fixed macOS backup test path canonicalization and Linux clippy warnings.
+
 ## 2.0.0 - 2026-12-29
 
 - Added optional Reed-Solomon recovery records (`--recovery-record`) stored in
